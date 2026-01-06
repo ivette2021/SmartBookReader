@@ -19,7 +19,13 @@ data class LemmaEntity(
     @PrimaryKey val form: String, // running
     val root: String              // run
 )
-
+//guardar los destacados
+@Entity(tableName = "highlights")
+data class HighlightEntity(
+    @PrimaryKey val word: String, // La palabra es la llave para no repetirla
+    val note: String = "",
+    val timestamp: Long = System.currentTimeMillis()
+)
 // 3. DAOs
 @Dao
 interface WordDao {
@@ -46,12 +52,24 @@ interface LemmaDao {
     suspend fun getCount(): Int
 }
 
+@Dao
+interface HighlightDao {
+    @Query("SELECT * FROM highlights")
+    fun getAllHighlights(): kotlinx.coroutines.flow.Flow<List<HighlightEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(highlight: HighlightEntity)
+
+    @Query("DELETE FROM highlights WHERE word = :word")
+    suspend fun delete(word: String)
+}
+
 // 4. Base de Datos (Agregamos la nueva entidad y el nuevo DAO)
-@Database(entities = [WordEntity::class, LemmaEntity::class], version = 2, exportSchema = false)
+@Database(entities = [WordEntity::class, LemmaEntity::class, HighlightEntity::class], version = 3, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun wordDao(): WordDao
     abstract fun lemmaDao(): LemmaDao
-
+    abstract fun highlightDao(): HighlightDao
     companion object {
         @Volatile private var instance: AppDatabase? = null
 

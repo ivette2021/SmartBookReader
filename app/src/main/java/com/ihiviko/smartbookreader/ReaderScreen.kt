@@ -39,17 +39,27 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.min
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.collectAsState // IMPORTANTE para el Flow
+import androidx.compose.material.icons.filled.Delete // Usaremos este en vez de EditOff
+import androidx.compose.material.icons.filled.EditOff
+
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReaderScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val userHighlights by DictionarySimulator.repo.allHighlights.collectAsState(initial = emptyList())
     val analyzer = remember { TextRecognitionAnalyzer() }
     val translator = remember { TranslatorManager() }
     // Estados para el Zoom
     var scale by remember { mutableStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var isTranslatingDef by remember { mutableStateOf(false) } // Para el delay de traducción
 
     // --- CONFIGURACIÓN DE AUDIO (TTS) ---
     var tts: TextToSpeech? by remember { mutableStateOf(null) }
@@ -223,73 +233,72 @@ fun ReaderScreen() {
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showDialog = false }) { Text("Cerrar") }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    // Botón para destacar
+                    val isAlreadyHighlighted = userHighlights.any { it.word == selectedWord.lowercase().trim() }
+                    IconButton(onClick = {
+                        scope.launch {
+                            if (isAlreadyHighlighted) {
+                                DictionarySimulator.repo.removeHighlight(selectedWord)
+                            } else {
+                                DictionarySimulator.repo.saveHighlight(selectedWord, "Importante")
+                            }
+                        }
+                    }) {
+                        Icon(
+                            imageVector = if (isAlreadyHighlighted) Icons.Default.EditOff else Icons.Default.Edit,
+                            contentDescription = "Destacar",
+                            tint = if (isAlreadyHighlighted) Color.Gray else Color(0xFFFFC107)
+                        )
+                    }
+                    TextButton(onClick = { showDialog = false }) { Text("Cerrar") }
+                }
             }
         )
     }
 
     Scaffold(
-        bottomBar = {
-            BottomAppBar {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    IconButton(onClick = { galleryLauncher.launch("image/*") }, enabled = !isAnalyzing) {
-                        Icon(Icons.Default.Image, contentDescription = "Cargar")
-                    }
-                    IconButton(onClick = {
-                        imageBitmap?.let { currentBmp ->
-                            scope.launch {
-                                isAnalyzing = true
-                                detectedWords = emptyList()
-                                val rotated = ImageUtils.rotateBitmap(currentBmp, 90f)
-                                imageBitmap = rotated
-                                analyzeImage(rotated)
-                            }
+        floatingActionButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        imageBitmap?.let {
+                            val rotated = ImageUtils.rotateBitmap(it, 90f)
+                            imageBitmap = rotated
+                            analyzeImage(rotated)
                         }
-                    }, enabled = !isAnalyzing && imageBitmap != null) {
-                        Icon(Icons.Default.RotateRight, contentDescription = "Rotar")
-                    }
+                    },
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) { Icon(Icons.Default.RotateRight, contentDescription = null) }
+
+                FloatingActionButton(onClick = { galleryLauncher.launch("image/*") }) {
+                    Icon(Icons.Default.Image, contentDescription = null)
                 }
             }
         }
     ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(Color.Black),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(modifier = Modifier.fillMaxSize().padding(padding).background(Color.Black), contentAlignment = Alignment.Center) {
             if (imageBitmap != null) {
                 InteractiveImage(
                     bitmap = imageBitmap!!,
                     words = detectedWords,
+                    highlights = userHighlights,
                     onWordClicked = { word ->
                         selectedWord = word
-                        // Reseteamos a "Cargando" visualmente
                         dictionaryResult = DictionaryResult("...", "Buscando...")
                         showDialog = true
-
-                        // Pronunciar automáticamente al abrir (Opcional, si te gusta descomenta la linea de abajo)
-                        // tts?.speak(word, TextToSpeech.QUEUE_FLUSH, null, null)
-
                         scope.launch {
-                            // 1. Buscamos en la base de datos local
                             val result = DictionarySimulator.getDefinitionAsync(word)
-
-                            // 2. Si la definición no está vacía, la traducimos al español
-                            val spanishDefinition = translator.translate(result.definition)
-                            // 3. Mostramos el resultado final
-                            dictionaryResult = result.copy(definition = spanishDefinition)
+                            dictionaryResult = result
+                            val spanishDef = translator.translate(result.definition)
+                            dictionaryResult = result.copy(definition = "${result.definition}\n\n---\n\n$spanishDef")
                         }
                     }
                 )
             } else {
                 Text("Carga una imagen", color = Color.White)
             }
-
-            if (isAnalyzing) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-            }
+            if (isAnalyzing) CircularProgressIndicator()
         }
     }
 }
@@ -298,76 +307,68 @@ fun ReaderScreen() {
 fun InteractiveImage(
     bitmap: Bitmap,
     words: List<WordBoundingBox>,
+    highlights: List<HighlightEntity>,
     onWordClicked: (String) -> Unit
 ) {
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
+    var scale by remember { mutableStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    val state = rememberTransformableState { zoomChange, offsetChange, _ ->
+        scale = (scale * zoomChange).coerceIn(1f, 5f)
+        offset += offsetChange
+    }
 
     Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
+        modifier = Modifier
+            .fillMaxSize()
+            .transformable(state = state)
+            .pointerInput(bitmap) {
+                detectTapGestures { tapOffset ->
+                    if (viewSize.width == 0) return@detectTapGestures
+
+                    val adjX = (tapOffset.x - offset.x) / scale
+                    val adjY = (tapOffset.y - offset.y) / scale
+
+                    val bScale = min(viewSize.width.toFloat() / bitmap.width, viewSize.height.toFloat() / bitmap.height)
+                    val oX = (viewSize.width - (bitmap.width * bScale)) / 2
+                    val oY = (viewSize.height - (bitmap.height * bScale)) / 2
+
+                    val clicked = words.find {
+                        val left = (it.rect.left * bScale) + oX
+                        val top = (it.rect.top * bScale) + oY
+                        val right = (it.rect.right * bScale) + oX
+                        val bottom = (it.rect.bottom * bScale) + oY
+                        adjX in left..right && adjY in top..bottom
+                    }
+                    clicked?.let { onWordClicked(it.text) }
+                }
+            }
     ) {
         Image(
             bitmap = bitmap.asImageBitmap(),
             contentDescription = null,
-            modifier = Modifier
-                .fillMaxSize()
-                .onSizeChanged { viewSize = it }
-                .pointerInput(bitmap) {
-                    detectTapGestures { tapOffset ->
-                        if (viewSize.width == 0 || viewSize.height == 0) return@detectTapGestures
-
-                        // 1. Matemáticas de escala (Fit)
-                        val scaleX = viewSize.width.toFloat() / bitmap.width
-                        val scaleY = viewSize.height.toFloat() / bitmap.height
-                        val scale = min(scaleX, scaleY)
-
-                        val renderedWidth = bitmap.width * scale
-                        val renderedHeight = bitmap.height * scale
-                        val offsetX = (viewSize.width - renderedWidth) / 2
-                        val offsetY = (viewSize.height - renderedHeight) / 2
-
-                        // 2. Detectar toque
-                        val clickedWord = words.find { wordBox ->
-                            val left = (wordBox.rect.left * scale) + offsetX
-                            val top = (wordBox.rect.top * scale) + offsetY
-                            val right = (wordBox.rect.right * scale) + offsetX
-                            val bottom = (wordBox.rect.bottom * scale) + offsetY
-
-                            tapOffset.x in left..right && tapOffset.y in top..bottom
-                        }
-
-                        clickedWord?.let { onWordClicked(it.text) }
-                    }
-                },
+            modifier = Modifier.fillMaxSize().onSizeChanged { viewSize = it }
+                .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
             contentScale = ContentScale.Fit
         )
 
-        // Cajas rojas (Visualización de debug)
-       /* Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)) {
             if (viewSize.width == 0) return@Canvas
+            val bScale = min(size.width / bitmap.width, size.height / bitmap.height)
+            val oX = (size.width - (bitmap.width * bScale)) / 2
+            val oY = (size.height - (bitmap.height * bScale)) / 2
 
-            val scaleX = viewSize.width.toFloat() / bitmap.width
-            val scaleY = viewSize.height.toFloat() / bitmap.height
-            val scale = min(scaleX, scaleY)
-
-            val renderedWidth = bitmap.width * scale
-            val renderedHeight = bitmap.height * scale
-            val offsetX = (viewSize.width - renderedWidth) / 2
-            val offsetY = (viewSize.height - renderedHeight) / 2
-
-            words.forEach { word ->
-                drawRect(
-                    color = Color.Red.copy(alpha = 0.2f), // Un poco más transparente
-                    topLeft = Offset(
-                        x = (word.rect.left * scale) + offsetX,
-                        y = (word.rect.top * scale) + offsetY
-                    ),
-                    size = Size(
-                        width = word.rect.width() * scale,
-                        height = word.rect.height() * scale
+            words.forEach { wordBox ->
+                val isHighlighted = highlights.any { it.word == wordBox.text.lowercase() }
+                if (isHighlighted) {
+                    drawRect(
+                        color = Color.Yellow.copy(alpha = 0.3f),
+                        topLeft = Offset((wordBox.rect.left * bScale) + oX, (wordBox.rect.top * bScale) + oY),
+                        size = Size(wordBox.rect.width() * bScale, wordBox.rect.height() * bScale)
                     )
-                )
+                }
             }
-        }*/
+        }
     }
 }

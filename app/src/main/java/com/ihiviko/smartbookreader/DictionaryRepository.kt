@@ -3,6 +3,7 @@ import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
 import com.ihiviko.smartbookreader.AppDatabase
+import com.ihiviko.smartbookreader.HighlightEntity
 import com.ihiviko.smartbookreader.LemmaEntity
 import com.ihiviko.smartbookreader.R
 import com.ihiviko.smartbookreader.WordEntity
@@ -32,6 +33,9 @@ class DictionaryRepository(private val context: Context) {
     private val db = AppDatabase.getDatabase(context)
     private val wordDao = db.wordDao()
     private val lemmaDao = db.lemmaDao()
+    private val highlightDao = db.highlightDao()
+    // Exponer el flujo de destacados para la UI
+    val allHighlights = highlightDao.getAllHighlights()
 
     init {
         CoroutineScope(Dispatchers.IO).launch {
@@ -127,6 +131,14 @@ class DictionaryRepository(private val context: Context) {
             // CORREGIDO: "heno" -> "encontrado"
             DictionaryResult("No encontrado", "No se encontró definición para: $cleanWord")
         }
+    }
+
+    suspend fun saveHighlight(word: String, note: String) {
+        highlightDao.insert(HighlightEntity(word.lowercase().trim(), note))
+    }
+
+    suspend fun removeHighlight(word: String) {
+        highlightDao.delete(word.lowercase().trim())
     }
 }
 
